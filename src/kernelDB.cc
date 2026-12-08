@@ -817,6 +817,30 @@ bool kernelDB::parseDisassemblyForKernel(const std::string& text, const std::str
                         blockCreated = true;
                     }
                     trim(tokens[0]);
+                    if (current_kernel)
+                    {
+                        // The address index holds every instruction; the blocks below skip branches
+                        // and instructions without operands.
+                        size_t c = 1;
+                        while (c < tokens.size() && tokens[c].find("//") == std::string::npos)
+                            c++;
+                        if (c + 1 < tokens.size())
+                        {
+                            std::string strAddress = tokens[c + 1];
+                            if (!strAddress.empty() && strAddress.back() == ':')
+                                strAddress.pop_back();
+                            try {
+                                instruction_t entry;
+                                entry.address_ = std::stoull(strAddress, nullptr, 16);
+                                entry.inst_ = tokens[0];
+                                entry.disassembly_ = line;
+                                for (size_t o = 1; o < c; o++)
+                                    entry.operands_.push_back(tokens[o]);
+                                current_kernel->indexInstruction(entry);
+                            } catch (...) {
+                            }
+                        }
+                    }
                     if (isBranch(tokens[0]))
                     {
                         if (current_kernel && block)
@@ -1239,6 +1263,21 @@ void kernelDB::processKernelsWithAddressMap(const std::map<Dwarf_Addr, SourceLoc
                 }
             }
         }
+        for (auto& [address, entry] : it->second.get()->getModifiableInstructionIndex())
+        {
+            try
+            {
+                SourceLocation source = getSourceLocation(addrMap, address);
+                entry.line_ = source.lineNumber;
+                entry.column_ = source.columnNumber;
+                entry.path_id_ = it->second.get()->addFileName(source.fileName);
+            }
+            catch (const std::runtime_error& e)
+            {
+                entry.line_ = entry.column_ = MISSING_SOURCE_INFO;
+                entry.path_id_ = MISSING_SOURCE_INFO;
+            }
+        }
         it++;
     }
 }
@@ -1559,6 +1598,12 @@ void CDNAKernel::addLine(uint32_t line, const instruction_t& instruction)
 }
 
 // 1-based index so that 0 indicates an error
+void CDNAKernel::indexInstruction(const instruction_t& instruction)
+{
+    std::unique_lock<std::shared_mutex> lock(mutex_);
+    address_index_[instruction.address_] = instruction;
+}
+
 size_t CDNAKernel::addFileName(const std::string& name)
 {
     size_t result = 0;

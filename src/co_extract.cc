@@ -115,11 +115,17 @@ static std::string unbundleCCOB(const std::string& bundler, const std::string& i
     if (!makeTempFile("kdb_co_", output_filename, sizeof(output_filename)))
         return "";
 
-    std::string command = bundler +
+    auto quote = [](const std::string& s) {
+        std::string q = "'";
+        for (char c : s)
+            q += (c == '\'') ? std::string("'\\''") : std::string(1, c);
+        return q + "'";
+    };
+    std::string command = quote(bundler) +
         " --unbundle --type=o"
-        " --input=" + input_file +
-        " --output=" + std::string(output_filename) +
-        " --targets=" + target +
+        " --input=" + quote(input_file) +
+        " --output=" + quote(output_filename) +
+        " --targets=" + quote(target) +
         " 2>/dev/null";
 
     int ret = system(command.c_str());
@@ -128,11 +134,12 @@ static std::string unbundleCCOB(const std::string& bundler, const std::string& i
         return "";
     }
 
-    std::ifstream check(output_filename);
-    if (!check.good()) {
+    // The file exists already (makeTempFile); an empty one means nothing was unbundled.
+    std::error_code ec;
+    if (std::filesystem::file_size(output_filename, ec) == 0 || ec) {
+        remove(output_filename);
         return "";
     }
-    check.close();
 
     return std::string(output_filename);
 }

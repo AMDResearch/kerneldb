@@ -147,12 +147,12 @@ typedef struct instruction_s{
     std::string inst_;
     std::vector<std::string> operands_;
     std::string disassembly_;
-    uint64_t address_;
-    uint32_t line_;
-    uint32_t column_;
-    size_t path_id_;
+    uint64_t address_ = 0;
+    uint32_t line_ = 0;
+    uint32_t column_ = 0;
+    size_t path_id_ = MISSING_SOURCE_INFO;
     std::string file_name_;
-    basicBlock *block_;
+    basicBlock *block_ = nullptr;
 }instruction_t;
 
 
@@ -203,7 +203,13 @@ public:
     void setArguments(const std::vector<KernelArgument>& args);
     const std::vector<KernelArgument>& getArguments() const;
     bool hasArguments() const;
+    // Every disassembled instruction by ELF address, including branches and
+    // operand-less instructions, which the basic blocks do not hold.
+    void indexInstruction(const instruction_t& instruction);
+    const std::map<uint64_t, instruction_t>& getInstructionIndex() const { return address_index_; }
+    std::map<uint64_t, instruction_t>& getModifiableInstructionIndex() { return address_index_; }
 private:
+    std::map<uint64_t, instruction_t> address_index_;
     std::string name_;
     std::string disassembly_;
     std::vector<std::unique_ptr<basicBlock>> blocks_;
