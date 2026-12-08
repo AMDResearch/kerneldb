@@ -460,7 +460,8 @@ bool kernelDB::addFileForIsas(const std::string& name, const std::vector<std::st
     {
         std::string strDisassembly;
         getDisassembly(mcpuOfIsa(isas[0]), hsaco, strDisassembly);
-        parseDisassembly(strDisassembly);
+        std::map<uint64_t, std::string> functionStarts = getFunctionStartsFromElf(hsaco);
+        parseDisassemblyForKernel(strDisassembly, "", &functionStarts);
     }
     try
     {
@@ -486,7 +487,8 @@ bool kernelDB::scanCodeObject(const std::string& co_file)
     if (!getDisassembly(targetMcpu(), co_file, strDisassembly))
         return false;
 
-    parseDisassembly(strDisassembly);
+    std::map<uint64_t, std::string> functionStarts = getFunctionStartsFromElf(co_file);
+    parseDisassemblyForKernel(strDisassembly, "", &functionStarts);
 
     std::map<Dwarf_Addr, SourceLocation> addrMap;
     buildDwarfAddressMap(co_file.c_str(), 0, 0, addrMap);
@@ -740,7 +742,31 @@ bool kernelDB::parseDisassembly(const std::string& text)
     return parseDisassemblyForKernel(text, "");
 }
 
-bool kernelDB::parseDisassemblyForKernel(const std::string& text, const std::string& targetKernel)
+// Files one disassembly line ("mnemonic operands // ADDRESS: encoding") in the kernel's address index.
+static void indexInstructionLine(CDNAKernel* kernel, const std::vector<std::string>& tokens, const std::string& line)
+{
+    size_t c = 1;
+    while (c < tokens.size() && tokens[c].find("//") == std::string::npos)
+        c++;
+    if (c + 1 >= tokens.size())
+        return;
+    std::string strAddress = tokens[c + 1];
+    if (!strAddress.empty() && strAddress.back() == ':')
+        strAddress.pop_back();
+    try {
+        instruction_t entry;
+        entry.address_ = std::stoull(strAddress, nullptr, 16);
+        entry.inst_ = tokens[0];
+        entry.disassembly_ = line;
+        for (size_t o = 1; o < c; o++)
+            entry.operands_.push_back(tokens[o]);
+        kernel->indexInstruction(entry);
+    } catch (...) {
+    }
+}
+
+bool kernelDB::parseDisassemblyForKernel(const std::string& text, const std::string& targetKernel,
+                                         const std::map<uint64_t, std::string>* functionStarts)
 {
     // When targetKernel is non-empty, only parse that kernel and skip others.
     // When empty, parse all kernels (full disassembly mode).
@@ -761,9 +787,12 @@ bool kernelDB::parseDisassemblyForKernel(const std::string& text, const std::str
     basicBlock *current_block = nullptr;
     std::map<std::string, std::set<uint64_t>> markers;
     getBlockMarkers(text, markers);
-    std::map<std::string, std::set<uint64_t>>::iterator mit;
+    std::map<std::string, std::set<uint64_t>>::iterator mit = markers.end();
     bool bDoingKernels = false;
     bool skip = false;
+    // The kernel the address index files instructions under. It survives symbols that are not
+    // kernels, which current_kernel does not.
+    CDNAKernel *index_kernel = nullptr;
     while(std::getline(in,line))
     {
         bool blockCreated = false;
@@ -774,11 +803,27 @@ bool kernelDB::parseDisassemblyForKernel(const std::string& text, const std::str
             case BEGIN:
                 mode = KERNEL;
                 block_count = 0;
+                index_kernel = nullptr;
                 break;
             case KERNEL:
             {
+                std::string shownName = extractKernelName(line);
+                if (functionStarts && !functionStarts->empty())
+                {
+                    // llvm-objdump may name a kernel's first address after a local label that
+                    // shares it (Tensile), so kernels are recognised by address, not by name.
+                    auto fs = functionStarts->end();
+                    try {
+                        fs = functionStarts->find(std::stoull(line.substr(0, line.find(' ')), nullptr, 16));
+                    } catch (...) {
+                    }
+                    if (fs == functionStarts->end())
+                        break;   // a local label inside the current kernel
+                    strKernel = fs->second;
+                }
+                else
+                    strKernel = shownName;
                 bDoingKernels = true;
-                strKernel = extractKernelName(line);
                 std::string demangledName = demangleName(strKernel.c_str());
                 std::string canonical = getKernelName(demangledName);
                 if (filterByKernel && canonical != targetCanonical)
@@ -786,11 +831,16 @@ bool kernelDB::parseDisassemblyForKernel(const std::string& text, const std::str
                     skip = true;
                     current_kernel = nullptr;
                     current_block = nullptr;
+                    index_kernel = nullptr;
                     break;
                 }
                 skip = false;
                 kernel = std::make_unique<CDNAKernel>(demangledName);
                 mit = markers.find(demangledName);
+                if (mit == markers.end() && functionStarts && !functionStarts->empty())
+                    mit = markers.find(demangleName(shownName.c_str()));
+                if (mit == markers.end() && functionStarts && !functionStarts->empty())
+                    mit = markers.emplace(demangledName, std::set<uint64_t>{}).first;
                 if (mit == markers.end())
                 {
                     skip = true;
@@ -799,14 +849,25 @@ bool kernelDB::parseDisassemblyForKernel(const std::string& text, const std::str
                     break;
                 }
                 current_kernel = kernel.get();
+                index_kernel = current_kernel;
                 mode = BBLOCK;
                 addKernel(std::move(kernel));
                 break;
             }
             case BBLOCK:
-                if (!bDoingKernels || skip)
+                if (!bDoingKernels)
                     break;
                 split(line, tokens, " ", false);
+                if (tokens.size() && index_kernel)
+                {
+                    // Every instruction goes to the address index, including branches and
+                    // instructions without operands, which the blocks below leave out.
+                    std::vector<std::string> trimmed = tokens;
+                    trim(trimmed[0]);
+                    indexInstructionLine(index_kernel, trimmed, line);
+                }
+                if (skip)
+                    break;
                 if (tokens.size())
                 {
                     if (!current_block)
@@ -817,30 +878,6 @@ bool kernelDB::parseDisassemblyForKernel(const std::string& text, const std::str
                         blockCreated = true;
                     }
                     trim(tokens[0]);
-                    if (current_kernel)
-                    {
-                        // The address index holds every instruction; the blocks below skip branches
-                        // and instructions without operands.
-                        size_t c = 1;
-                        while (c < tokens.size() && tokens[c].find("//") == std::string::npos)
-                            c++;
-                        if (c + 1 < tokens.size())
-                        {
-                            std::string strAddress = tokens[c + 1];
-                            if (!strAddress.empty() && strAddress.back() == ':')
-                                strAddress.pop_back();
-                            try {
-                                instruction_t entry;
-                                entry.address_ = std::stoull(strAddress, nullptr, 16);
-                                entry.inst_ = tokens[0];
-                                entry.disassembly_ = line;
-                                for (size_t o = 1; o < c; o++)
-                                    entry.operands_.push_back(tokens[o]);
-                                current_kernel->indexInstruction(entry);
-                            } catch (...) {
-                            }
-                        }
-                    }
                     if (isBranch(tokens[0]))
                     {
                         if (current_kernel && block)
@@ -983,6 +1020,47 @@ void kernelDB::getElfSectionBits(const std::string &fileName, const std::string 
 #ifndef STT_AMDGPU_HSA_KERNEL
 #define STT_AMDGPU_HSA_KERNEL 10
 #endif
+
+std::map<uint64_t, std::string> kernelDB::getFunctionStartsFromElf(const std::string& fileName)
+{
+    std::map<uint64_t, std::string> starts;
+    std::ifstream file(fileName, std::ios::binary);
+    std::vector<char> b((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (b.size() < sizeof(Elf64_Ehdr) || memcmp(b.data(), ELFMAG, SELFMAG) != 0)
+        return starts;
+    Elf64_Ehdr eh;
+    memcpy(&eh, b.data(), sizeof(eh));
+    if (eh.e_shentsize != sizeof(Elf64_Shdr) || eh.e_shoff > b.size() ||
+        eh.e_shnum > (b.size() - eh.e_shoff) / sizeof(Elf64_Shdr) || eh.e_shstrndx >= eh.e_shnum)
+        return starts;
+    std::vector<Elf64_Shdr> sh(eh.e_shnum);
+    memcpy(sh.data(), b.data() + eh.e_shoff, eh.e_shnum * sizeof(Elf64_Shdr));
+    auto inFile = [&](const Elf64_Shdr& s) { return s.sh_offset <= b.size() && s.sh_size <= b.size() - s.sh_offset; };
+    if (!inFile(sh[eh.e_shstrndx]))
+        return starts;
+    const char* shstr = b.data() + sh[eh.e_shstrndx].sh_offset;
+    size_t text = SHN_UNDEF;
+    for (size_t i = 0; i < sh.size(); ++i)
+        if (sh[i].sh_name < sh[eh.e_shstrndx].sh_size && strcmp(shstr + sh[i].sh_name, ".text") == 0)
+            text = i;
+    for (const auto& s : sh)
+    {
+        if (s.sh_type != SHT_SYMTAB || !inFile(s) || s.sh_link >= sh.size() || !inFile(sh[s.sh_link]))
+            continue;
+        const Elf64_Shdr& strtab = sh[s.sh_link];
+        for (size_t off = 0; off + sizeof(Elf64_Sym) <= s.sh_size; off += sizeof(Elf64_Sym))
+        {
+            Elf64_Sym sym;
+            memcpy(&sym, b.data() + s.sh_offset + off, sizeof(sym));
+            if (ELF64_ST_TYPE(sym.st_info) != STT_FUNC || sym.st_shndx != text || sym.st_name >= strtab.sh_size)
+                continue;
+            const char* name = b.data() + strtab.sh_offset + sym.st_name;
+            if (strnlen(name, strtab.sh_size - sym.st_name) < strtab.sh_size - sym.st_name && name[0])
+                starts.emplace(sym.st_value, name);
+        }
+    }
+    return starts;
+}
 
 std::vector<std::string> kernelDB::getKernelNamesFromElf(const std::string& fileName)
 {

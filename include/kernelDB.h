@@ -258,7 +258,13 @@ private:
     std::vector<std::string> targetIsas();
     std::string targetMcpu();
     bool scanCodeObjectForKernel(const std::string& co_file, const std::string& kernelName);
-    bool parseDisassemblyForKernel(const std::string& text, const std::string& targetKernel);
+    // functionStarts: address -> name of the code object's function symbols. When given, a
+    // "<name>:" line starts a kernel only at a function's address; other symbols (local labels,
+    // as in Tensile assembly) continue the current kernel.
+    bool parseDisassemblyForKernel(const std::string& text, const std::string& targetKernel,
+                                   const std::map<uint64_t, std::string>* functionStarts = nullptr);
+    /// Function symbols in .text of an ELF code object, by address.
+    static std::map<uint64_t, std::string> getFunctionStartsFromElf(const std::string& fileName);
     /// Get kernel symbol names from a .hsaco ELF without disassembling (reads .symtab).
     static std::vector<std::string> getKernelNamesFromElf(const std::string& fileName);
     /// If kernel is lazy-loaded, disassemble its code object and fill kernels_; then remove from lazy set.
