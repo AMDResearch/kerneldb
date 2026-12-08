@@ -89,8 +89,8 @@ static std::string buildTarget(const std::vector<std::string>& isas)
 // Write bytes from a buffer to a temporary file and return the path.
 static std::string createTempFileFromBuffer(const uint8_t* data, size_t size)
 {
-    char temp_filename[L_tmpnam];
-    if (tmpnam(temp_filename) == nullptr)
+    char temp_filename[PATH_MAX];
+    if (!makeTempFile("kdb_co_", temp_filename, sizeof(temp_filename)))
         throw std::runtime_error("Failed to generate temporary filename");
 
     std::ofstream temp_file(temp_filename, std::ios::binary);
@@ -111,8 +111,8 @@ static std::string createTempFileFromBuffer(const uint8_t* data, size_t size)
 // Returns the path to the decompressed code object (.hsaco), or empty string on failure.
 static std::string unbundleCCOB(const std::string& bundler, const std::string& input_file, const std::string& target)
 {
-    char output_filename[L_tmpnam];
-    if (tmpnam(output_filename) == nullptr)
+    char output_filename[PATH_MAX];
+    if (!makeTempFile("kdb_co_", output_filename, sizeof(output_filename)))
         return "";
 
     std::string command = bundler +

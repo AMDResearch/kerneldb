@@ -131,9 +131,8 @@ std::string create_temp_file_segment(const std::string& filename, std::streamoff
     // Seek to the specified offset
     source_file.seekg(offset, std::ios::beg);
 
-    // Create a temporary file using tmpnam (note: tmpnam is not the most secure option)
-    char temp_filename[L_tmpnam];
-    if (tmpnam(temp_filename) == nullptr) {
+    char temp_filename[PATH_MAX];
+    if (!makeTempFile("kdb_co_", temp_filename, sizeof(temp_filename))) {
         source_file.close();
         throw std::runtime_error("Failed to generate temporary filename");
     }

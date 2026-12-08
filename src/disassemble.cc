@@ -60,6 +60,20 @@ std::string init_disassembler_path()
 
 std::string disassembler = init_disassembler_path();
 
+bool makeTempFile(const char* prefix, char* buf, size_t buflen)
+{
+    const char* dir = getenv("TMPDIR");
+    if (!dir || !dir[0])
+        dir = "/tmp";
+    if (snprintf(buf, buflen, "%s/%sXXXXXX", dir, prefix) >= (int)buflen)
+        return false;
+    int fd = mkstemp(buf);
+    if (fd < 0)
+        return false;
+    close(fd);
+    return true;
+}
+
 bool getDisassembly(hsa_agent_t agent, const std::string& fileName, std::string& out)
 {
     char name[64];
@@ -76,11 +90,9 @@ bool getDisassembly(const std::string& mcpu, const std::string& fileName, std::s
     std::vector<std::string> parms = disassembly_params;
     parms.push_back("--mcpu=" + mcpu);
     parms.push_back(fileName);
-    char temp_template[] = "/tmp/kdb_dis_XXXXXX";
-    int fd = mkstemp(temp_template);
-    if (fd < 0)
+    char temp_template[PATH_MAX];
+    if (!makeTempFile("kdb_dis_", temp_template, sizeof(temp_template)))
         throw std::runtime_error("Failed to create temporary file");
-    close(fd);
     if (invokeProgram(disassembler, parms, temp_template))
     {
         readFileToString(temp_template, out);
@@ -112,11 +124,9 @@ bool getDisassemblyForSymbol(const std::string& mcpu, const std::string& fileNam
     parms.push_back("--disassemble-symbols=" + symbolName);
     parms.push_back(fileName);
 
-    char temp_template[] = "/tmp/kdb_dis_XXXXXX";
-    int fd = mkstemp(temp_template);
-    if (fd < 0)
+    char temp_template[PATH_MAX];
+    if (!makeTempFile("kdb_dis_", temp_template, sizeof(temp_template)))
         throw std::runtime_error("Failed to create temporary file");
-    close(fd);
 
     if (invokeProgram(disassembler, parms, temp_template))
     {

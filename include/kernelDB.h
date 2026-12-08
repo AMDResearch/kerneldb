@@ -118,6 +118,8 @@ bool getDisassemblyForSymbol(hsa_agent_t agent, const std::string& fileName, con
 // Agent-free variants: mcpu is the processor name passed to llvm-objdump --mcpu (e.g. "gfx90a").
 __attribute__((visibility("default"))) bool getDisassembly(const std::string& mcpu, const std::string& fileName, std::string& out);
 bool getDisassemblyForSymbol(const std::string& mcpu, const std::string& fileName, const std::string& symbolName, std::string& out);
+// Create an empty temporary file under $TMPDIR (default /tmp) named <prefix>XXXXXX; its path goes to buf.
+bool makeTempFile(const char* prefix, char* buf, size_t buflen);
 bool invokeProgram(const std::string& programName, const std::vector<std::string>& params, const std::string& outputFileName);
 std::string create_temp_file_segment(const std::string& filename, std::streamoff offset, std::streamsize length);
 __attribute__((visibility("default"))) std::vector<std::string> extractCodeObjects(hsa_agent_t agent, const std::string& fileName);
