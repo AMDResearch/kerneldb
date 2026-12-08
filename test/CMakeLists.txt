@@ -75,3 +75,10 @@ target_link_libraries(
     kernelDB64
 )
 
+
+# GPU-free: kernelDB without an HSA agent on an assembly kernel with local labels.
+#   kdb_offline_test ${CMAKE_CURRENT_SOURCE_DIR}/test/asm_labels_gfx90a.hsaco
+add_executable(kdb_offline_test ${TEST_DIR}/offline_test.cc)
+target_include_directories(kdb_offline_test PRIVATE ${LIB_DIR} ${ROCM_ROOT_DIR}/include ${ROOT_DIR}
+    ${HSA_RUNTIME_INC_PATH} ${HSA_KMT_LIB_PATH}/..)
+target_link_libraries(kdb_offline_test PRIVATE stdc++ kernelDB64)

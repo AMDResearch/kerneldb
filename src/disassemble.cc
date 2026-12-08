@@ -138,6 +138,36 @@ bool getDisassemblyForSymbol(const std::string& mcpu, const std::string& fileNam
     return false;
 }
 
+bool getDisassemblyForRange(const std::string& mcpu, const std::string& fileName, uint64_t start, uint64_t stop,
+                            std::string& out)
+{
+    if (mcpu.empty())
+        return false;
+    char buf[64];
+    std::vector<std::string> parms = disassembly_params;
+    parms.push_back("--mcpu=" + mcpu);
+    snprintf(buf, sizeof(buf), "--start-address=0x%llx", static_cast<unsigned long long>(start));
+    parms.push_back(buf);
+    if (stop)
+    {
+        snprintf(buf, sizeof(buf), "--stop-address=0x%llx", static_cast<unsigned long long>(stop));
+        parms.push_back(buf);
+    }
+    parms.push_back(fileName);
+
+    char temp_template[PATH_MAX];
+    if (!makeTempFile("kdb_dis_", temp_template, sizeof(temp_template)))
+        throw std::runtime_error("Failed to create temporary file");
+    if (invokeProgram(disassembler, parms, temp_template))
+    {
+        readFileToString(temp_template, out);
+        unlink(temp_template);
+        return out.length() != 0;
+    }
+    unlink(temp_template);
+    return false;
+}
+
 bool invokeProgram(const std::string& programName, const std::vector<std::string>& params, const std::string& outputFileName) {
     // Construct the command string with shell-safe quoting.
     // Parameters are single-quoted so kernel names containing parentheses,

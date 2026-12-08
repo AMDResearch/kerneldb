@@ -118,6 +118,8 @@ bool getDisassemblyForSymbol(hsa_agent_t agent, const std::string& fileName, con
 // Agent-free variants: mcpu is the processor name passed to llvm-objdump --mcpu (e.g. "gfx90a").
 __attribute__((visibility("default"))) bool getDisassembly(const std::string& mcpu, const std::string& fileName, std::string& out);
 bool getDisassemblyForSymbol(const std::string& mcpu, const std::string& fileName, const std::string& symbolName, std::string& out);
+// Disassembles [start, stop) of a code object; stop == 0 means to the end of the section.
+bool getDisassemblyForRange(const std::string& mcpu, const std::string& fileName, uint64_t start, uint64_t stop, std::string& out);
 // Create an empty temporary file under $TMPDIR (default /tmp) named <prefix>XXXXXX; its path goes to buf.
 bool makeTempFile(const char* prefix, char* buf, size_t buflen);
 bool invokeProgram(const std::string& programName, const std::vector<std::string>& params, const std::string& outputFileName);
@@ -229,6 +231,8 @@ public:
     // Agent-free: target is a processor or ISA name ("gfx90a", "amdgcn-amd-amdhsa--gfx90a").
     // Nothing here calls HSA, so no GPU and no hsa_init() are needed.
     kernelDB(const std::string& target, const std::string& fileName);
+    // Agent-free with no file yet: add files with addFile(name, filter, lazy).
+    explicit kernelDB(const std::string& target);
     ~kernelDB();
     bool getBasicBlocks(const std::string& name, std::vector<basicBlock>&);
     CDNAKernel& getKernel(const std::string& name);
@@ -264,7 +268,9 @@ private:
     bool parseDisassemblyForKernel(const std::string& text, const std::string& targetKernel,
                                    const std::map<uint64_t, std::string>* functionStarts = nullptr);
     /// Function symbols in .text of an ELF code object, by address.
-    static std::map<uint64_t, std::string> getFunctionStartsFromElf(const std::string& fileName);
+    /// Function symbols in .text of an ELF code object, by address; sizes (st_size) if asked for.
+    static std::map<uint64_t, std::string> getFunctionStartsFromElf(const std::string& fileName,
+                                                                    std::map<uint64_t, uint64_t>* sizes = nullptr);
     /// Get kernel symbol names from a .hsaco ELF without disassembling (reads .symtab).
     static std::vector<std::string> getKernelNamesFromElf(const std::string& fileName);
     /// If kernel is lazy-loaded, disassemble its code object and fill kernels_; then remove from lazy set.
@@ -283,6 +289,9 @@ private:
     std::string fileName_;
     std::map<std::string, std::vector<std::string>> file_map_;
     std::set<std::string> scanned_code_objects_;
+    // Function starts and sizes per code-object file, for lazy loads of many kernels from one file.
+    std::map<std::string, std::pair<std::map<uint64_t, std::string>, std::map<uint64_t, uint64_t>>> function_starts_;
+    std::mutex function_starts_mutex_;
     struct LazyKernelEntry {
         std::string hsaco_path;
         std::string logical_file;

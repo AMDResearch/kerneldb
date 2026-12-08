@@ -248,6 +248,11 @@ kernelDB::kernelDB(hsa_agent_t agent, const std::string& fileName)
 
 kernelDB::kernelDB(hsa_agent_t agent) : agent_{agent} {}
 
+kernelDB::kernelDB(const std::string& target)
+    : agent_{0}, isa_{isaOfTarget(target)}
+{
+}
+
 kernelDB::kernelDB(const std::string& target, const std::string& fileName)
     : agent_{0}, isa_{isaOfTarget(target)}
 {
@@ -541,8 +546,41 @@ bool kernelDB::scanCodeObjectForKernel(const std::string& co_file, const std::st
     std::string funcName = kernelName;
     if (funcName.size() > 3 && funcName.substr(funcName.size() - 3) == ".kd")
         funcName = funcName.substr(0, funcName.size() - 3);
+    // --disassemble-symbols stops at the next symbol of any kind, so it loses everything after
+    // the first local label of an assembly kernel (Tensile). Disassemble the function's address
+    // range instead: its st_size, or up to the next function when the size is 0 (Tensile).
+    std::map<uint64_t, uint64_t> sizes;
+    std::map<uint64_t, std::string> functionStarts;
+    {
+        std::lock_guard<std::mutex> lock(function_starts_mutex_);
+        auto cached = function_starts_.find(co_file);
+        if (cached == function_starts_.end())
+        {
+            std::map<uint64_t, uint64_t> s;
+            auto f = getFunctionStartsFromElf(co_file, &s);
+            cached = function_starts_.emplace(co_file, std::make_pair(std::move(f), std::move(s))).first;
+        }
+        functionStarts = cached->second.first;
+        sizes = cached->second.second;
+    }
+    for (auto it = functionStarts.begin(); it != functionStarts.end(); ++it)
+    {
+        if (it->second != funcName)
+            continue;
+        auto next = std::next(it);
+        uint64_t stop = sizes[it->first] ? it->first + sizes[it->first]
+                                         : (next == functionStarts.end() ? 0 : next->first);
+        try {
+            gotDisasm = getDisassemblyForRange(targetMcpu(), co_file, it->first, stop, strDisassembly);
+        } catch (...) {
+            gotDisasm = false;
+        }
+        break;
+    }
     for (const auto& sym : {funcName, funcName + ".kd"})
     {
+        if (gotDisasm)
+            break;
         try {
             gotDisasm = getDisassemblyForSymbol(targetMcpu(), co_file, sym, strDisassembly);
         } catch (const std::exception&) {
@@ -557,7 +595,7 @@ bool kernelDB::scanCodeObjectForKernel(const std::string& co_file, const std::st
     if (!gotDisasm)
         return false;
 
-    parseDisassemblyForKernel(strDisassembly, kernelName);
+    parseDisassemblyForKernel(strDisassembly, kernelName, &functionStarts);
 
     std::map<Dwarf_Addr, SourceLocation> addrMap;
     buildDwarfAddressMap(co_file.c_str(), 0, 0, addrMap);
@@ -1021,7 +1059,8 @@ void kernelDB::getElfSectionBits(const std::string &fileName, const std::string 
 #define STT_AMDGPU_HSA_KERNEL 10
 #endif
 
-std::map<uint64_t, std::string> kernelDB::getFunctionStartsFromElf(const std::string& fileName)
+std::map<uint64_t, std::string> kernelDB::getFunctionStartsFromElf(const std::string& fileName,
+                                                                   std::map<uint64_t, uint64_t>* sizes)
 {
     std::map<uint64_t, std::string> starts;
     std::ifstream file(fileName, std::ios::binary);
@@ -1056,7 +1095,11 @@ std::map<uint64_t, std::string> kernelDB::getFunctionStartsFromElf(const std::st
                 continue;
             const char* name = b.data() + strtab.sh_offset + sym.st_name;
             if (strnlen(name, strtab.sh_size - sym.st_name) < strtab.sh_size - sym.st_name && name[0])
+            {
                 starts.emplace(sym.st_value, name);
+                if (sizes)
+                    sizes->emplace(sym.st_value, sym.st_size);
+            }
         }
     }
     return starts;
