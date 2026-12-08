@@ -205,6 +205,21 @@ std::vector<std::string> getIsaList(hsa_agent_t agent)
     return list;
 }
 
+std::string mcpuOfIsa(const std::string& isa)
+{
+    size_t start = isa.rfind("--");
+    start = (start == std::string::npos) ? 0 : start + 2;
+    size_t end = isa.find(':', start);
+    return isa.substr(start, end == std::string::npos ? std::string::npos : end - start);
+}
+
+std::string isaOfTarget(const std::string& target)
+{
+    if (target.find("--") != std::string::npos)
+        return target;
+    return "amdgcn-amd-amdhsa--" + target;
+}
+
 bool kernelDB::isBranch(const std::string& instruction)
 {
     return branch_instructions.find(instruction) != branch_instructions.end();
@@ -232,6 +247,53 @@ kernelDB::kernelDB(hsa_agent_t agent, const std::string& fileName)
 }
 
 kernelDB::kernelDB(hsa_agent_t agent) : agent_{agent} {}
+
+kernelDB::kernelDB(const std::string& target, const std::string& fileName)
+    : agent_{0}, isa_{isaOfTarget(target)}
+{
+    std::string empty("");
+    if (fileName.length() == 0)
+    {
+        fileName_ = getExecutablePath();
+        addFile(fileName_, empty);
+        std::vector<std::string> shared_libs;
+        getSharedLibraries(shared_libs);
+        for (auto& lib : shared_libs)
+            addFile(lib, empty);
+    }
+    else
+    {
+        fileName_ = fileName;
+        addFile(fileName_, empty);
+    }
+}
+
+std::vector<std::string> kernelDB::targetIsas()
+{
+    if (!isa_.empty())
+        return {isa_};
+    return ::kernelDB::getIsaList(agent_);
+}
+
+std::string kernelDB::targetMcpu()
+{
+    if (!isa_.empty())
+        return mcpuOfIsa(isa_);
+    char name[64];
+    memset(name, 0, sizeof(name));
+    if (hsa_agent_get_info(agent_, HSA_AGENT_INFO_NAME, name) != HSA_STATUS_SUCCESS)
+        return "";
+    return std::string(name);
+}
+
+std::vector<std::string> kernelDB::getCodeObjectFiles(const std::string& name)
+{
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    auto it = file_map_.find(name);
+    if (it == file_map_.end())
+        return {};
+    return it->second;
+}
 
 kernelDB::~kernelDB()
 {
@@ -332,10 +394,19 @@ void kernelDB::ensureKernelLoaded(const std::string& name)
 
 bool kernelDB::addFile(const std::string& name, hsa_agent_t agent, const std::string& strFilter, bool lazy)
 {
+    return addFileForIsas(name, ::kernelDB::getIsaList(agent), strFilter, lazy);
+}
+
+bool kernelDB::addFile(const std::string& name, const std::string& strFilter, bool lazy)
+{
+    return addFileForIsas(name, targetIsas(), strFilter, lazy);
+}
+
+bool kernelDB::addFileForIsas(const std::string& name, const std::vector<std::string>& isas, const std::string& strFilter, bool lazy)
+{
     bool bReturn = true;
     amd_comgr_data_t executable;
     bool bValidExecutable = false;
-    std::vector<std::string> isas = ::kernelDB::getIsaList(agent);
     std::cout << "Adding " << name << (lazy ? " (lazy)" : "") << std::endl;
 
     if (name.ends_with(".hsaco"))
@@ -348,7 +419,7 @@ bool kernelDB::addFile(const std::string& name, hsa_agent_t agent, const std::st
     }
     else
     {
-        std::vector<std::string> tmp_hsacos = extractCodeObjects(agent, name);
+        std::vector<std::string> tmp_hsacos = extractCodeObjects(isas, name);
         if (!tmp_hsacos.empty())
         {
             {
@@ -388,12 +459,12 @@ bool kernelDB::addFile(const std::string& name, hsa_agent_t agent, const std::st
     for (const auto& hsaco : file_map_[name])
     {
         std::string strDisassembly;
-        getDisassembly(agent, hsaco, strDisassembly);
+        getDisassembly(mcpuOfIsa(isas[0]), hsaco, strDisassembly);
         parseDisassembly(strDisassembly);
     }
     try
     {
-        mapDisassemblyToSource(agent, name.c_str());
+        mapDisassemblyToSource(agent_, name.c_str());
     }
     catch (const std::runtime_error& e)
     {
@@ -412,7 +483,7 @@ bool kernelDB::scanCodeObject(const std::string& co_file)
     }
 
     std::string strDisassembly;
-    if (!getDisassembly(agent_, co_file, strDisassembly))
+    if (!getDisassembly(targetMcpu(), co_file, strDisassembly))
         return false;
 
     parseDisassembly(strDisassembly);
@@ -471,7 +542,7 @@ bool kernelDB::scanCodeObjectForKernel(const std::string& co_file, const std::st
     for (const auto& sym : {funcName, funcName + ".kd"})
     {
         try {
-            gotDisasm = getDisassemblyForSymbol(agent_, co_file, sym, strDisassembly);
+            gotDisasm = getDisassemblyForSymbol(targetMcpu(), co_file, sym, strDisassembly);
         } catch (const std::exception&) {
             gotDisasm = false;
         } catch (...) {
@@ -976,7 +1047,7 @@ std::vector<std::string> kernelDB::getKernelNamesFromElf(const std::string& file
 // Pair of (bundle_offset, bundle_size) for a single __CLANG_OFFLOAD_BUNDLE__ in .hip_fatbin
 using BundleOffsetSize = std::pair<size_t, size_t>;
 
-std::vector<BundleOffsetSize> findCodeObjectOffsets(hsa_agent_t agent, std::vector<uint8_t>& bits)
+std::vector<BundleOffsetSize> findCodeObjectOffsets(std::vector<uint8_t>& bits)
 {
     // std::cout << "Bundle size: " << bits.size() << " bytes" << std::endl;
 
@@ -1079,8 +1150,13 @@ std::vector<BundleOffsetSize> findCodeObjectOffsets(hsa_agent_t agent, std::vect
 
 std::vector<amd_comgr_code_object_info_t> kernelDB::getCodeObjectInfo(hsa_agent_t agent, std::vector<uint8_t>& bits)
 {
+    return getCodeObjectInfo(getIsaList(agent), bits);
+}
+
+std::vector<amd_comgr_code_object_info_t> kernelDB::getCodeObjectInfo(const std::vector<std::string>& isas, std::vector<uint8_t>& bits)
+{
     std::vector<amd_comgr_code_object_info_t> results;
-    auto bundle_offset_sizes = findCodeObjectOffsets(agent, bits);
+    auto bundle_offset_sizes = findCodeObjectOffsets(bits);
 
     for(size_t co_idx = 0; co_idx != bundle_offset_sizes.size(); ++co_idx)
     {
@@ -1088,7 +1164,6 @@ std::vector<amd_comgr_code_object_info_t> kernelDB::getCodeObjectInfo(hsa_agent_
         size_t bundle_size  = bundle_offset_sizes[co_idx].second;
 
         amd_comgr_data_t bundle;
-        std::vector<std::string> isas = getIsaList(agent);
         CHECK_COMGR(amd_comgr_create_data(AMD_COMGR_DATA_KIND_FATBIN, &bundle));
         // Pass only this bundle's bytes so COMGR decodes this bundle only
         CHECK_COMGR(amd_comgr_set_data(bundle, bundle_size,

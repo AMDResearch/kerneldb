@@ -115,9 +115,14 @@ bool buildDwarfAddressMap(const char* filename, size_t offset, size_t hsaco_leng
 SourceLocation getSourceLocation(const std::map<Dwarf_Addr, SourceLocation>& addrMap, Dwarf_Addr addr);
 __attribute__((visibility("default"))) bool getDisassembly(hsa_agent_t agent, const std::string& fileName, std::string& out);
 bool getDisassemblyForSymbol(hsa_agent_t agent, const std::string& fileName, const std::string& symbolName, std::string& out);
+// Agent-free variants: mcpu is the processor name passed to llvm-objdump --mcpu (e.g. "gfx90a").
+__attribute__((visibility("default"))) bool getDisassembly(const std::string& mcpu, const std::string& fileName, std::string& out);
+bool getDisassemblyForSymbol(const std::string& mcpu, const std::string& fileName, const std::string& symbolName, std::string& out);
 bool invokeProgram(const std::string& programName, const std::vector<std::string>& params, const std::string& outputFileName);
 std::string create_temp_file_segment(const std::string& filename, std::streamoff offset, std::streamsize length);
 __attribute__((visibility("default"))) std::vector<std::string> extractCodeObjects(hsa_agent_t agent, const std::string& fileName);
+// Agent-free variant: isas are full ISA names as getIsaList() returns them (e.g. "amdgcn-amd-amdhsa--gfx90a").
+__attribute__((visibility("default"))) std::vector<std::string> extractCodeObjects(const std::vector<std::string>& isas, const std::string& fileName);
 bool extractKernelArguments(const char* filename, size_t offset, size_t hsaco_length, std::map<std::string, std::vector<KernelArgument>>& kernelArgsMap, bool resolve_typedefs = false);
 
 
@@ -127,6 +132,10 @@ class basicBlock;
 
 __attribute__((visibility("default"))) std::string demangleName(const char *name);
 __attribute__((visibility("default"))) std::vector<std::string> getIsaList(hsa_agent_t agent);
+// Processor name of an ISA name: "amdgcn-amd-amdhsa--gfx90a:xnack-" -> "gfx90a"; "gfx90a" -> "gfx90a".
+__attribute__((visibility("default"))) std::string mcpuOfIsa(const std::string& isa);
+// Full ISA name of a processor name: "gfx90a" -> "amdgcn-amd-amdhsa--gfx90a"; full names pass through.
+__attribute__((visibility("default"))) std::string isaOfTarget(const std::string& target);
 std::string getKernelName(const std::string& name);
 
 typedef struct instruction_s{
@@ -209,10 +218,17 @@ class __attribute__((visibility("default"))) kernelDB {
 public:
     kernelDB(hsa_agent_t agent, const std::string& fileName);
     kernelDB(hsa_agent_t agent);
+    // Agent-free: target is a processor or ISA name ("gfx90a", "amdgcn-amd-amdhsa--gfx90a").
+    // Nothing here calls HSA, so no GPU and no hsa_init() are needed.
+    kernelDB(const std::string& target, const std::string& fileName);
     ~kernelDB();
     bool getBasicBlocks(const std::string& name, std::vector<basicBlock>&);
     CDNAKernel& getKernel(const std::string& name);
     bool addFile(const std::string& name, hsa_agent_t agent, const std::string& strFilter, bool lazy = false);
+    // Uses this instance's target: the ISA given to the agent-free constructor, else the agent's.
+    bool addFile(const std::string& name, const std::string& strFilter, bool lazy = false);
+    // Code-object files extracted for an added file (the file itself for a .hsaco).
+    std::vector<std::string> getCodeObjectFiles(const std::string& name);
     bool parseDisassembly(const std::string& text);
     void mapDisassemblyToSource(hsa_agent_t agent, const char *elfFilePath);
     bool addKernel(std::unique_ptr<CDNAKernel> kernel);
@@ -224,11 +240,15 @@ public:
     std::string getFileName(const std::string& kernel, size_t index);
     void getBlockMarkers(const std::string& disassembly, std::map<std::string, std::set<uint64_t>>& markers);
     static std::vector<amd_comgr_code_object_info_t> getCodeObjectInfo(hsa_agent_t agent, std::vector<uint8_t>& bits);
+    static std::vector<amd_comgr_code_object_info_t> getCodeObjectInfo(const std::vector<std::string>& isas, std::vector<uint8_t>& bits);
     static void getElfSectionBits(const std::string &fileName, const std::string &sectionName, size_t& offset, std::vector<uint8_t>& sectionData );
     std::vector<KernelArgument> getKernelArguments(const std::string& kernel_name, bool resolve_typedefs = false);
     bool scanCodeObject(const std::string& co_file);
     bool hasKernel(const std::string& name);
 private:
+    bool addFileForIsas(const std::string& name, const std::vector<std::string>& isas, const std::string& strFilter, bool lazy);
+    std::vector<std::string> targetIsas();
+    std::string targetMcpu();
     bool scanCodeObjectForKernel(const std::string& co_file, const std::string& kernelName);
     bool parseDisassemblyForKernel(const std::string& text, const std::string& targetKernel);
     /// Get kernel symbol names from a .hsaco ELF without disassembling (reads .symtab).
@@ -245,6 +265,7 @@ private:
     std::map<std::string, std::unique_ptr<CDNAKernel>> kernels_;
     amd_comgr_data_t executable_;
     hsa_agent_t agent_;
+    std::string isa_;     // set by the agent-free constructor; empty means "ask agent_"
     std::string fileName_;
     std::map<std::string, std::vector<std::string>> file_map_;
     std::set<std::string> scanned_code_objects_;

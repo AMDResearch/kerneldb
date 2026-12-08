@@ -62,50 +62,53 @@ std::string disassembler = init_disassembler_path();
 
 bool getDisassembly(hsa_agent_t agent, const std::string& fileName, std::string& out)
 {
-    std::vector<std::string> parms = disassembly_params;
-    std::stringstream ss;
     char name[64];
     memset(name, 0, sizeof(name));
-    hsa_status_t status = hsa_agent_get_info(agent,HSA_AGENT_INFO_NAME, name); 
-    if (status == HSA_STATUS_SUCCESS)
+    if (hsa_agent_get_info(agent, HSA_AGENT_INFO_NAME, name) != HSA_STATUS_SUCCESS)
+        return false;
+    return getDisassembly(std::string(name), fileName, out);
+}
+
+bool getDisassembly(const std::string& mcpu, const std::string& fileName, std::string& out)
+{
+    if (mcpu.empty())
+        return false;
+    std::vector<std::string> parms = disassembly_params;
+    parms.push_back("--mcpu=" + mcpu);
+    parms.push_back(fileName);
+    char temp_template[] = "/tmp/kdb_dis_XXXXXX";
+    int fd = mkstemp(temp_template);
+    if (fd < 0)
+        throw std::runtime_error("Failed to create temporary file");
+    close(fd);
+    if (invokeProgram(disassembler, parms, temp_template))
     {
-        ss << "--mcpu=" << name;
-        parms.push_back(ss.str());
-        parms.push_back(fileName);
-        char temp_template[] = "/tmp/kdb_dis_XXXXXX";
-        int fd = mkstemp(temp_template);
-        if (fd < 0)
-            throw std::runtime_error("Failed to create temporary file");
-        close(fd);
-        if (invokeProgram(disassembler, parms, temp_template))
-        {
-            readFileToString(temp_template, out);
-            unlink(temp_template);
-            return out.length() != 0;
-        }
+        readFileToString(temp_template, out);
         unlink(temp_template);
-        return false;
+        return out.length() != 0;
     }
-    else
-        return false;
-    
-    return true;
+    unlink(temp_template);
+    return false;
 }
 
 bool getDisassemblyForSymbol(hsa_agent_t agent, const std::string& fileName,
                              const std::string& symbolName, std::string& out)
 {
-    // Use --disassemble-symbols to extract only the requested kernel.
-    std::vector<std::string> parms = {"--arch-name=amdgcn"};
     char name[64];
     memset(name, 0, sizeof(name));
-    hsa_status_t status = hsa_agent_get_info(agent, HSA_AGENT_INFO_NAME, name);
-    if (status != HSA_STATUS_SUCCESS)
+    if (hsa_agent_get_info(agent, HSA_AGENT_INFO_NAME, name) != HSA_STATUS_SUCCESS)
         return false;
+    return getDisassemblyForSymbol(std::string(name), fileName, symbolName, out);
+}
 
-    std::stringstream ss;
-    ss << "--mcpu=" << name;
-    parms.push_back(ss.str());
+bool getDisassemblyForSymbol(const std::string& mcpu, const std::string& fileName,
+                             const std::string& symbolName, std::string& out)
+{
+    if (mcpu.empty())
+        return false;
+    // Use --disassemble-symbols to extract only the requested kernel.
+    std::vector<std::string> parms = {"--arch-name=amdgcn"};
+    parms.push_back("--mcpu=" + mcpu);
     parms.push_back("--disassemble-symbols=" + symbolName);
     parms.push_back(fileName);
 

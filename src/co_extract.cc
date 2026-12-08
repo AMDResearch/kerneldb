@@ -79,9 +79,8 @@ static std::string findOffloadBundler()
 // Build the --targets value from the ISA list.
 // getIsaList() returns e.g. "amdgcn-amd-amdhsa--gfx90a"
 // clang-offload-bundler expects "hipv4-amdgcn-amd-amdhsa--gfx90a"
-static std::string buildTarget(hsa_agent_t agent)
+static std::string buildTarget(const std::vector<std::string>& isas)
 {
-    std::vector<std::string> isas = kernelDB::getIsaList(agent);
     if (isas.empty())
         return "";
     return "hipv4-" + isas[0];
@@ -180,6 +179,13 @@ static std::vector<std::string> extractFromCCOBSection(const std::vector<uint8_t
 
 std::vector<std::string> extractCodeObjects(hsa_agent_t agent, const std::string& fileName)
 {
+    if (fileName.ends_with(".hsaco"))
+        return {fileName};
+    return extractCodeObjects(kernelDB::getIsaList(agent), fileName);
+}
+
+std::vector<std::string> extractCodeObjects(const std::vector<std::string>& isas, const std::string& fileName)
+{
     std::vector<std::string> results;
     if (!fileName.ends_with(".hsaco"))
     {
@@ -187,7 +193,7 @@ std::vector<std::string> extractCodeObjects(hsa_agent_t agent, const std::string
         if (isCCOBFile(fileName))
         {
             std::string bundler = findOffloadBundler();
-            std::string target = buildTarget(agent);
+            std::string target = buildTarget(isas);
             if (target.empty())
                 return results;
 
@@ -213,7 +219,7 @@ std::vector<std::string> extractCodeObjects(hsa_agent_t agent, const std::string
         if (!bits.empty() && isCCOB(bits.data(), bits.size()))
         {
             std::string bundler = findOffloadBundler();
-            std::string target = buildTarget(agent);
+            std::string target = buildTarget(isas);
             if (target.empty())
                 return results;
 
@@ -222,7 +228,7 @@ std::vector<std::string> extractCodeObjects(hsa_agent_t agent, const std::string
         }
 
         // Standard uncompressed path
-        std::vector<amd_comgr_code_object_info_t> code_objects = kernelDB::kernelDB::getCodeObjectInfo(agent, bits);
+        std::vector<amd_comgr_code_object_info_t> code_objects = kernelDB::kernelDB::getCodeObjectInfo(isas, bits);
 
         // Extract ALL code objects
         for (const auto& info : code_objects)
